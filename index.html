@@ -199,6 +199,17 @@ dialog input{width:100%;margin:10px 0}
 .results button{display:block;text-align:left;overflow-wrap:anywhere;font-weight:500;background:#0f131a;border-color:var(--line-soft)}
 .results button:hover:not(:disabled){background:#151b26;border-color:#394256}
 .results small{color:var(--amber)}
+.result-item{display:flex;align-items:stretch;gap:6px}
+.result-item>.result-main{flex:1;min-width:0;display:block;text-align:left}
+.result-item>.result-info{flex:1;min-width:0;padding:9px 11px;border:1px solid var(--line-soft);border-radius:9px;
+  background:#0f131a;overflow-wrap:anywhere;font-weight:500;font-size:13px}
+.result-item .result-info small{display:block;margin-top:2px;color:var(--amber);font-size:12px}
+.result-item .result-delete{flex:none;display:inline-flex;align-items:center;justify-content:center;
+  min-width:40px;color:#d98a7d;border-color:rgba(217,123,108,.28);background:rgba(217,123,108,.06)}
+.result-item .result-delete:hover:not(:disabled){color:#f0b3a8;border-color:rgba(217,123,108,.55);background:rgba(217,123,108,.12)}
+.import-mode{display:flex;align-items:center;gap:7px;margin:0 0 2px;color:var(--muted);font-size:12px;line-height:1.4;
+  cursor:pointer;user-select:none}
+.import-mode input{width:15px;height:15px;margin:0;flex:none;accent-color:var(--amber)}
 .app-footer{max-width:1200px;margin:0 auto;padding:18px 24px 30px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;
   color:#5d6572;font-size:11.5px;letter-spacing:.03em}
 .app-footer .dot{width:3px;height:3px;border-radius:50%;background:#454d5c}
@@ -230,7 +241,7 @@ dialog input{width:100%;margin:10px 0}
   #save-offline{padding:8px 10px;font-size:12px}
   aside section,main>section{padding:12px;border-radius:12px}
   .row{grid-template-columns:18px minmax(0,1fr) auto;gap:6px;padding:8px}
-  .row .bar{grid-column:3;grid-row:1;display:grid;grid-template-columns:repeat(2,34px)}
+  .row .bar{grid-column:3;grid-row:1;display:grid;grid-template-columns:repeat(3,34px)}
   .row .icon{min-width:34px;min-height:34px}
   .choice{grid-column:2/-1;grid-row:2}
   .grouphead input{width:100%}
@@ -280,8 +291,12 @@ dialog input{width:100%;margin:10px 0}
         <button id="load-text-catalog" class="primary"><i data-lucide="file-text"></i>导入 TXT 谱目</button>
         
         <button id="load-catalog"><i data-lucide="folder-open"></i>导入 4SS 谱目</button>
+        <button id="manage-catalog" title="搜索并删除本机谱目里的歌曲"><i data-lucide="search"></i>搜索删除</button>
         <button id="clear" class="icon" title="清空本机谱目" aria-label="清空本机谱目"><i data-lucide="trash-2"></i></button>
       </div>
+      <label class="import-mode" title="勾选后，新导入的谱目会加入现有谱目；取消勾选则替换现有谱目">
+        <input type="checkbox" id="catalog-merge" checked> 合并导入，保留已有谱目
+      </label>
       <p id="catalog-status" class="note" role="status"></p>
       <p class="note">谱目里的繁体歌名会与简体节目单自动互配，不需要改名。</p>
     </section>
@@ -335,6 +350,15 @@ dialog input{width:100%;margin:10px 0}
   </div>
   <input type="text" id="search" aria-label="搜索标题或文件名" placeholder="标题或文件名">
   <div id="results" class="results"></div>
+</dialog>
+<dialog id="manage-dialog" aria-labelledby="manage-heading">
+  <div class="top">
+    <h2 id="manage-heading">搜索删除谱目</h2>
+    <button type="button" class="icon" id="close-manage" title="关闭" aria-label="关闭"><i data-lucide="x"></i></button>
+  </div>
+  <p class="note">删除只会移除这个浏览器里的谱目记录，forScore 里的原谱 PDF 不会被删除。</p>
+  <input type="text" id="manage-search" aria-label="搜索歌名或文件名" placeholder="搜索歌名或文件名">
+  <div id="manage-results" class="results"></div>
 </dialog>
 <dialog id="license-dialog" aria-labelledby="license-dialog-title">
   <div class="top">
@@ -2405,6 +2429,7 @@ const OrderImage = (() => {
   const textStorage = 'forscore-text-catalog-v1';
   const versionStorage = 'forscore-version-memory-v1';
   const orderStorage = 'setcue-order-v1';
+  const bootStampStorage = 'setcue-boot-stamp-v1';
   const textPath = line => {
     const name = Input.withoutAnnotation(line);
     return /\.pdf$/i.test(name) ? name : `${name}.pdf`;
@@ -2426,13 +2451,17 @@ const OrderImage = (() => {
   let catalogSaved = true;
   let versionMemory = new Map();
   let bootState = null;          // 离线单文件内嵌的数据快照
+  let sameBoot = false;          // 同一个离线文件再次打开：以本机保存的谱目为准
   try { bootState = JSON.parse($('boot-state')?.textContent || 'null'); } catch {}
+  try { sameBoot = !!bootState && localStorage.getItem(bootStampStorage) === String(bootState.savedAt); } catch {}
   try { if (bootState?.versionMemory) versionMemory = new Map(bootState.versionMemory); } catch {}
-  try { if (bootState?.library) library = new Map(bootState.library); } catch {}
-  try { if (bootState?.textLibrary) textLibrary = mergeTextCatalog(bootState.textLibrary); } catch {}
+  try { if (bootState?.library && !sameBoot) library = new Map(bootState.library); } catch {}
+  try { if (bootState?.textLibrary && !sameBoot) textLibrary = mergeTextCatalog(bootState.textLibrary); } catch {}
   try { versionMemory = new Map([...versionMemory, ...JSON.parse(localStorage.getItem(versionStorage) || '[]')]); } catch {}
-  try { for (const [id, row] of JSON.parse(localStorage.getItem(storage) || '[]')) library.set(id, row); } catch { catalogSaved = false; }
-  try { textLibrary = mergeTextCatalog([...textLibrary, ...JSON.parse(localStorage.getItem(textStorage) || '[]')]); } catch { catalogSaved = false; }
+  try { for (const [id, row] of JSON.parse(localStorage.getItem(storage) || '[]')) library.set(id, row); }
+  catch { catalogSaved = false; if (sameBoot && bootState?.library) library = new Map(bootState.library); }
+  try { textLibrary = mergeTextCatalog([...textLibrary, ...JSON.parse(localStorage.getItem(textStorage) || '[]')]); }
+  catch { catalogSaved = false; if (sameBoot && bootState?.textLibrary) textLibrary = mergeTextCatalog(bootState.textLibrary); }
 
   /* ---- DOM 小工具 ---- */
   const node = (tag, text, cls) => {
@@ -2578,11 +2607,56 @@ const OrderImage = (() => {
         else localStorage.removeItem(key);
       } catch { catalogSaved = false; }
     }
+    if (catalogSaved && bootState?.savedAt) {
+      try { localStorage.setItem(bootStampStorage, String(bootState.savedAt)); } catch { catalogSaved = false; }
+    }
   }
   function catalogStatus(extra = [], error = false) {
     const counts = [library.size && `4SS 原谱 ${library.size} 首`, textLibrary.size && `文字谱目 ${textLibrary.size} 首`].filter(Boolean);
     const saved = !catalogSaved ? ['此浏览器未能保存谱目'] : counts.length ? ['已保存在此浏览器', '繁体/简体自动匹配'] : [];
     message('catalog-status', [...(counts.length ? counts : ['尚未导入谱目']), ...saved, ...extra].join(' · '), error || !catalogSaved);
+  }
+  const catalogTitle = entry => entry.title || Input.trimPath((entry.path || '').split('/').at(-1)) || entry.path || '这首歌';
+  const searchTextCache = new Map();
+  const catalogSearchText = entry => {
+    const key = `${entry.title || ''} ${entry.path}`;
+    let value = searchTextCache.get(key);
+    if (value === undefined) {
+      value = Input.norm(key);
+      searchTextCache.set(key, value);
+    }
+    return value;
+  };
+  // 从本机谱目永久删除：4SS 条目按 id 删除；同名 TXT 行一并删除（占位谱目 / 有注解标记）。
+  function deleteCatalogEntry(entry) {
+    if (!entry) return false;
+    const label = catalogTitle(entry);
+    if (!confirm(`永久删除《${label}》？\n\n只会从本机谱目中移除，forScore 里的原谱 PDF 不会受影响。`)) return false;
+    let removed = false;
+    if (!entry.textOnly) removed = library.delete(entry.id) || removed;
+    for (const line of [...textLibrary]) {
+      if (textPath(line) === entry.path) {
+        textLibrary.delete(line);
+        removed = true;
+      }
+    }
+    if (!removed) return false;
+    let memoryChanged = false;
+    for (const [key, saved] of [...versionMemory]) {
+      if (saved && (saved.id === entry.id || saved.path === entry.path)) {
+        versionMemory.delete(key);
+        memoryChanged = true;
+      }
+    }
+    if (memoryChanged) {
+      try { localStorage.setItem(versionStorage, JSON.stringify([...versionMemory])); } catch {}
+    }
+    saveCatalog();
+    catalogStatus();
+    refreshMatches();
+    render();
+    toast(`已从本机谱目删除《${label}》`);
+    return true;
   }
 
   /* ---- 节目顺序与核对进度持久化 ---- */
@@ -2771,13 +2845,18 @@ const OrderImage = (() => {
   $('load-catalog').onclick = () => $('catalog').click();
   $('load-text-catalog').onclick = () => $('text-catalog').click();
 
+  const setCatalogBusy = value => {
+    busy = value;
+    $('load-catalog').disabled = $('load-text-catalog').disabled = $('manage-catalog').disabled = $('clear').disabled = value;
+  };
   async function loadCatalog(event, textOnly) {
     const files = [...event.target.files];
     event.target.value = '';
     if (!files.length || busy) return;
     const errors = [];
-    busy = true;
-    $('load-catalog').disabled = $('load-text-catalog').disabled = $('clear').disabled = true;
+    const rows4ss = [];
+    const linesText = [];
+    setCatalogBusy(true);
     message('catalog-status', '正在读取谱目…');
     for (const f of files) {
       try {
@@ -2785,17 +2864,52 @@ const OrderImage = (() => {
           if (f.size > 10 * 1024 ** 2) throw Error('文字谱目超过 10 MB');
           const titles = Input.textCatalog(await f.text());
           if (!titles.length) throw Error('没有找到曲名');
-          textLibrary = mergeTextCatalog([...textLibrary, ...titles]);
+          linesText.push(...titles);
         } else {
           if (f.size > 160 * 1024 ** 2) throw Error('请选择只含歌单信息的 4SS');
-          for (const r of Format.catalog(await f.arrayBuffer())) library.set(r.id, r);
+          rows4ss.push(...Format.catalog(await f.arrayBuffer()));
         }
       } catch (err) { errors.push(`${f.name}：${err.message}`); }
     }
+    const merge = $('catalog-merge').checked;
+    const parsed = rows4ss.length || linesText.length;
+    if (parsed && !merge && (library.size || textLibrary.size)
+      && !confirm(`替换导入会先清空现有谱目（4SS 原谱 ${library.size} 首、文字谱目 ${textLibrary.size} 首），确定替换？`)) {
+      setCatalogBusy(false);
+      catalogStatus();
+      return;
+    }
+    const priorLibrary = merge ? new Map(library) : new Map();
+    const priorText = merge ? new Map([...textLibrary].map(line => [textPath(line), line])) : new Map();
+    if (parsed && !merge) {
+      library.clear();
+      textLibrary.clear();
+    }
+    for (const r of rows4ss) library.set(r.id, r);
+    textLibrary = mergeTextCatalog([...textLibrary, ...linesText]);
+    let added = 0;
+    let updated = 0;
+    for (const [id, row] of library) {
+      const prev = priorLibrary.get(id);
+      if (!prev) added++;
+      else if (prev.title !== row.title || prev.path !== row.path) updated++;
+    }
+    for (const line of textLibrary) {
+      const prev = priorText.get(textPath(line));
+      if (prev === undefined) added++;
+      else if (prev !== line) updated++;
+    }
     saveCatalog();
-    busy = false;
-    $('load-catalog').disabled = $('load-text-catalog').disabled = $('clear').disabled = false;
+    setCatalogBusy(false);
     catalogStatus(errors, !!errors.length);
+    if (parsed) {
+      const total = library.size + textLibrary.size;
+      toast(errors.length
+        ? `已导入 ${added + updated} 首，但部分文件失败：${errors[0]}`
+        : merge
+          ? `已合并导入：新增 ${added} 首${updated ? `，更新 ${updated} 首` : ''} · 谱目共 ${total} 首`
+          : `已替换导入：谱目共 ${total} 首`);
+    }
     refreshMatches();
     render();
   }
@@ -3079,6 +3193,7 @@ const OrderImage = (() => {
         };
         actions.append(
           button('search', '搜索原谱', searchRow, { icon: true, disabled: !choices.size }),
+          button('trash-2', '从本机谱目删除这首歌', () => deleteCatalogEntry(selected), { icon: true, disabled: !selected }),
           button('arrow-up', '上移', () => move(-1), { icon: true, disabled: index === 0 }),
           button('arrow-down', '下移', () => move(1), { icon: true, disabled: index === g.rows.length - 1 }),
           button('x', '移出本歌单', () => {
@@ -3107,20 +3222,27 @@ const OrderImage = (() => {
     const ranked = raw ? Input.match(raw, entries).pool : [];
     const seen = new Set(ranked.map(p => p.id));
     const matches = ranked.concat([...choices.values()]
-      .filter(p => !seen.has(p.id) && Input.norm(p.title + ' ' + p.path).includes(query)));
+      .filter(p => !seen.has(p.id) && catalogSearchText(p).includes(query)));
+    const meta = p => [p.textOnly ? '文字谱目' : '4SS 原谱', p.annotated ? '有注解' : ''].filter(Boolean).join(' · ');
     for (const p of matches.slice(0, 80)) {
-      const b = node('button');
-      b.append(node('div', p.path));
-      if (p.annotated) b.append(node('small', '有注解'));
+      const item = node('div', '', 'result-item');
+      const b = node('button', '', 'result-main');
+      b.append(node('div', p.path), node('small', meta(p)));
       b.onclick = () => {
         if (!active) return;
         $('search-dialog').close();
         confirmVersion(active, p.id);
       };
-      results.append(b);
+      const del = button('trash-2', `从本机谱目删除 ${p.path}`, () => {
+        if (deleteCatalogEntry(p)) showResults();
+      }, { icon: true });
+      del.classList.add('result-delete');
+      item.append(b, del);
+      results.append(item);
     }
     if (!matches.length) results.append(node('p', '没有匹配的原谱', 'note'));
-    if (matches.length > 80) results.append(node('p', `显示 80 / ${matches.length} 首`, 'note'));
+    if (matches.length > 80) results.append(node('p', `显示 80 / ${matches.length} 首，输入关键词可缩小范围`, 'note'));
+    icons();
   }
   function search(row) {
     active = row;
@@ -3132,6 +3254,45 @@ const OrderImage = (() => {
   }
   $('search').oninput = showResults;
   $('close-search').onclick = () => $('search-dialog').close();
+
+  /* ---- 主界面：搜索删除谱目 ---- */
+  function showManageResults() {
+    const raw = $('manage-search').value.trim();
+    const query = Input.norm(raw);
+    const results = $('manage-results');
+    results.replaceChildren();
+    const all = [...choices.values()].sort((a, b) => a.path.localeCompare(b.path, 'zh-Hans-CN'));
+    const matches = raw
+      ? all.filter(p => catalogSearchText(p).includes(query))
+      : all;
+    const meta = p => [p.textOnly ? '文字谱目' : '4SS 原谱', p.annotated ? '有注解' : ''].filter(Boolean).join(' · ');
+    for (const p of matches.slice(0, 200)) {
+      const item = node('div', '', 'result-item');
+      const info = node('div', '', 'result-info');
+      info.append(node('div', p.path), node('small', meta(p)));
+      const del = button('trash-2', `从本机谱目删除 ${p.path}`, () => {
+        if (deleteCatalogEntry(p)) showManageResults();
+      }, { icon: true });
+      del.classList.add('result-delete');
+      item.append(info, del);
+      results.append(item);
+    }
+    if (!matches.length) {
+      results.append(node('p', raw ? '没有找到这首歌' : '谱目还是空的，先导入 TXT 或 4SS 谱目', 'note'));
+    }
+    if (matches.length > 200) {
+      results.append(node('p', `显示 200 / ${matches.length} 首，输入关键词可缩小范围`, 'note'));
+    }
+    icons();
+  }
+  $('manage-catalog').onclick = () => {
+    $('manage-search').value = '';
+    showManageResults();
+    $('manage-dialog').showModal();
+    $('manage-search').focus();
+  };
+  $('manage-search').oninput = showManageResults;
+  $('close-manage').onclick = () => $('manage-dialog').close();
   $('order-format').onchange = () => { refreshMatches(); render(); };
 
   if (bootState) saveCatalog();
