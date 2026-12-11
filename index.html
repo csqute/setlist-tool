@@ -289,7 +289,8 @@ dialog input{width:100%;margin:10px 0}
       <input id="text-catalog" type="file" accept=".txt,text/plain" multiple hidden>
       <div class="bar">
         <button id="load-text-catalog" class="primary"><i data-lucide="file-text"></i>导入 TXT 谱目</button>
-        
+        <button id="paste-text-catalog" title="一行一首，粘贴文字歌单并合并进本机谱目"><i data-lucide="clipboard-paste"></i>文字单首导入</button>
+
         <button id="load-catalog"><i data-lucide="folder-open"></i>导入 4SS 谱目</button>
         <button id="manage-catalog" title="搜索并删除本机谱目里的歌曲"><i data-lucide="search"></i>搜索删除</button>
         <button id="clear" class="icon" title="清空本机谱目" aria-label="清空本机谱目"><i data-lucide="trash-2"></i></button>
@@ -359,6 +360,19 @@ dialog input{width:100%;margin:10px 0}
   <p class="note">删除只会移除这个浏览器里的谱目记录，forScore 里的原谱 PDF 不会被删除。</p>
   <input type="text" id="manage-search" aria-label="搜索歌名或文件名" placeholder="搜索歌名或文件名">
   <div id="manage-results" class="results"></div>
+</dialog>
+<dialog id="text-import-dialog" aria-labelledby="text-import-heading">
+  <div class="top">
+    <h2 id="text-import-heading">文字单首合并导入</h2>
+    <button type="button" class="icon" id="close-text-import" title="关闭" aria-label="关闭"><i data-lucide="x"></i></button>
+  </div>
+  <p class="note">一行一首歌名，支持「1. 歌名」「“歌名”」「歌名 | 有注解」等写法；粘贴后点「合并导入」，新歌会加入现有谱目，不会清空已有谱目，也不会改动 forScore 里的原谱 PDF。</p>
+  <textarea id="text-import-input" aria-label="文字歌单，一行一首" placeholder="第一趴&#10;1. 盛夏光年&#10;“突然好想你”&#10;十年 | 有注解&#10;倔强"></textarea>
+  <div class="bar">
+    <button type="button" id="paste-text-import"><i data-lucide="clipboard-paste"></i>从剪贴板粘贴</button>
+    <button type="button" id="apply-text-import" class="primary"><i data-lucide="merge"></i>合并导入</button>
+  </div>
+  <p id="text-import-status" class="note" role="status"></p>
 </dialog>
 <dialog id="license-dialog" aria-labelledby="license-dialog-title">
   <div class="top">
@@ -2847,7 +2861,7 @@ const OrderImage = (() => {
 
   const setCatalogBusy = value => {
     busy = value;
-    $('load-catalog').disabled = $('load-text-catalog').disabled = $('manage-catalog').disabled = $('clear').disabled = value;
+    $('load-catalog').disabled = $('load-text-catalog').disabled = $('paste-text-catalog').disabled = $('manage-catalog').disabled = $('clear').disabled = value;
   };
   async function loadCatalog(event, textOnly) {
     const files = [...event.target.files];
@@ -2915,6 +2929,61 @@ const OrderImage = (() => {
   }
   $('catalog').onchange = event => loadCatalog(event, false);
   $('text-catalog').onchange = event => loadCatalog(event, true);
+
+  /* ---- 文字单首合并导入：粘贴一行一首，合并进本机谱目 ---- */
+  function mergeTextLines(lines) {
+    const prior = new Map([...textLibrary].map(line => [textPath(line), line]));
+    textLibrary = mergeTextCatalog([...textLibrary, ...lines]);
+    let added = 0;
+    let updated = 0;
+    for (const line of textLibrary) {
+      const prev = prior.get(textPath(line));
+      if (prev === undefined) added++;
+      else if (prev !== line) updated++;
+    }
+    return { added, updated };
+  }
+  $('paste-text-catalog').onclick = () => {
+    $('text-import-input').value = '';
+    message('text-import-status', '');
+    $('text-import-dialog').showModal();
+    $('text-import-input').focus();
+  };
+  $('paste-text-import').onclick = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text.trim()) {
+        message('text-import-status', '剪贴板里没有文字', true);
+        return;
+      }
+      $('text-import-input').value = text;
+      message('text-import-status', '已从剪贴板粘贴，确认后点「合并导入」');
+      $('text-import-input').focus();
+    } catch {
+      message('text-import-status', '无法读取剪贴板，请直接在文本框里手动粘贴。', true);
+      $('text-import-input').focus();
+    }
+  };
+  $('apply-text-import').onclick = () => {
+    if (busy) {
+      message('text-import-status', '正在读取谱目，请稍后再试。', true);
+      return;
+    }
+    const lines = Input.textCatalog($('text-import-input').value);
+    if (!lines.length) {
+      message('text-import-status', '没有找到歌名。请一行写一首，例如「十年」。', true);
+      $('text-import-input').focus();
+      return;
+    }
+    const { added, updated } = mergeTextLines(lines);
+    saveCatalog();
+    catalogStatus();
+    refreshMatches();
+    render();
+    $('text-import-dialog').close();
+    toast(`已合并导入：新增 ${added} 首${updated ? `，更新 ${updated} 首` : ''} · 谱目共 ${library.size + textLibrary.size} 首`);
+  };
+  $('close-text-import').onclick = () => $('text-import-dialog').close();
   $('clear').onclick = () => {
     if ((!library.size && !textLibrary.size) || !confirm('清空这个网页保存的谱目？forScore 里的原谱不会受影响。')) return;
     library.clear();
