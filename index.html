@@ -2492,7 +2492,7 @@ const OrderImage = (() => {
         ? '检测到系统时间被调早：时长卡暂停使用，请把设备时间调回自动。'
         : view.periodActive
           ? `时长卡剩余 ${view.daysLeft} 天${view.untilText ? `（至 ${view.untilText}）` : ''}，到期后恢复剩余 ${view.balance} 次；有效期内导出不扣次数。`
-          : '每次「合并发给 forScore」或「保存到桌面（离线版）」扣 1 次；匹配、核对不扣次数。新装免费 5 次。';
+          : '每次导出（合并发给 forScore / 保存到桌面）扣 1 次；匹配、核对不扣次数。新装免费 5 次。';
     $('license-device').textContent = view.device;
   }
   function openLicenseDialog(text = '') {
