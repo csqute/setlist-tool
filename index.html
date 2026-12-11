@@ -369,7 +369,6 @@ dialog input{width:100%;margin:10px 0}
     <p id="license-message" class="license-message"></p>
   </div>
   <p class="note license-hint">
-    免费 5 次：每次「合并发给 forScore」或「保存到桌面（离线版）」扣 1 次；匹配、核对不扣次数。
     激活码可以增加次数、开通日卡 / 周卡 / 月卡 / 自定义天数或永久；时长卡有效期内不扣次数。
     每次激活成功后设备码会自动更新，下次购买请复制新的设备码。清空浏览器数据后设备码和剩余次数会重置。
   </p>
@@ -2493,7 +2492,7 @@ const OrderImage = (() => {
         ? '检测到系统时间被调早：时长卡暂停使用，请把设备时间调回自动。'
         : view.periodActive
           ? `时长卡剩余 ${view.daysLeft} 天${view.untilText ? `（至 ${view.untilText}）` : ''}，到期后恢复剩余 ${view.balance} 次；有效期内导出不扣次数。`
-          : '免费 5 次，每次「合并发给 forScore」或「保存到桌面（离线版）」扣 1 次；匹配、核对不扣次数。';
+          : '每次「合并发给 forScore」或「保存到桌面（离线版）」扣 1 次；匹配、核对不扣次数。新装免费 5 次。';
     $('license-device').textContent = view.device;
   }
   function openLicenseDialog(text = '') {
