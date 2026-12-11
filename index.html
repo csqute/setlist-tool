@@ -2144,12 +2144,9 @@ const OrderImage = (() => {
     if (raw && isValidDeviceCode(raw.device)) {
       const normalized = normalizeLicenseState(raw);
       const seal = readText(SEAL_KEY);
-      if (seal) {
-        if (verifyLicenseSeal(normalized, seal)) return normalized;
-        // 状态被外部修改：丢弃所有付费数据，回到免费额度。
-        return saveState(defaultLicenseState());
-      }
-      return saveState(normalized);
+      if (seal && verifyLicenseSeal(normalized, seal)) return normalized;
+      // 状态被外部修改或缺少封签：丢弃所有付费数据，回到免费额度。
+      return saveState(defaultLicenseState());
     }
     const boot = readBootLicense();
     if (boot) return saveState(boot);
