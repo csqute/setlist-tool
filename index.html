@@ -199,6 +199,11 @@ dialog input{width:100%;margin:10px 0}
 .results button{display:block;text-align:left;overflow-wrap:anywhere;font-weight:500;background:#0f131a;border-color:var(--line-soft)}
 .results button:hover:not(:disabled){background:#151b26;border-color:#394256}
 .results small{color:var(--amber)}
+.result-main.picked{border-color:rgba(232,169,77,.55);background:rgba(232,169,77,.10)}
+.result-main.picked::after{content:"✓";float:right;margin-left:8px;color:var(--amber-strong);font-weight:800}
+#multi-actions{justify-content:flex-end;margin:12px 0 0;padding-top:11px;border-top:1px solid var(--line-soft)}
+#multi-actions #multi-count{margin-right:auto}
+.choice .pick-multi{flex:none;color:var(--amber)}
 .result-item{display:flex;align-items:stretch;gap:6px}
 .result-item>.result-main{flex:1;min-width:0;display:block;text-align:left}
 .result-item>.result-info{flex:1;min-width:0;padding:9px 11px;border:1px solid var(--line-soft);border-radius:9px;
@@ -349,8 +354,14 @@ dialog input{width:100%;margin:10px 0}
     <h2 id="search-heading">搜索原谱</h2>
     <button class="icon" id="close-search" title="关闭" aria-label="关闭"><i data-lucide="x"></i></button>
   </div>
+  <p id="search-hint" class="note" hidden>勾选多个原谱后点「一起加入歌单」；导出时会按勾选顺序把它们都放进这张 forScore 歌单。</p>
   <input type="text" id="search" aria-label="搜索标题或文件名" placeholder="标题或文件名">
   <div id="results" class="results"></div>
+  <div id="multi-actions" class="bar" hidden>
+    <span id="multi-count" class="note" role="status"></span>
+    <button type="button" id="cancel-multi">取消</button>
+    <button type="button" id="apply-multi" class="primary"><i data-lucide="check"></i>一起加入歌单</button>
+  </div>
 </dialog>
 <dialog id="manage-dialog" aria-labelledby="manage-heading">
   <div class="top">
@@ -2459,8 +2470,10 @@ const OrderImage = (() => {
 
   let library = new Map();       // 4SS 谱目：id → {title, path, id}
   let textLibrary = new Set();   // TXT 谱目：path 行
-  let groups = [];               // [{name, rows:[{raw, query, id, pool, ...}]}]
+  let groups = [];               // [{name, rows:[{raw, query, ids, id, pool, ...}]}]
   let active = null;
+  let multiMode = false;         // 搜索弹窗：多选原谱模式
+  let multiPicked = [];          // 多选弹窗里已勾选的 id（按勾选顺序）
   let busy = false;
   let catalogSaved = true;
   let versionMemory = new Map();
@@ -2684,7 +2697,7 @@ const OrderImage = (() => {
       savedAt: Date.now(),
       groups: groups.map(g => ({
         name: g.name,
-        rows: g.rows.map(r => ({ raw: r.raw, id: r.id || null, manual: !!r.manual, reviewed: !!r.reviewed }))
+        rows: g.rows.map(r => ({ raw: r.raw, ids: selectedIds(r), id: r.id || null, manual: !!r.manual, reviewed: !!r.reviewed }))
       }))
     };
   }
@@ -2719,7 +2732,10 @@ const OrderImage = (() => {
       g.rows.forEach((r, index) => {
         const sr = source?.rows?.[index];
         if (!sr) return;
-        if (sr.manual && sr.id && choices.has(sr.id)) { r.id = sr.id; r.manual = true; }
+        const ids = [...new Set(Array.isArray(sr.ids)
+          ? sr.ids.filter(id => choices.has(id))
+          : sr.id && choices.has(sr.id) ? [sr.id] : [])];
+        if (sr.manual && ids.length) { r.ids = ids; r.id = ids[0]; r.manual = true; }
         r.reviewed = !!sr.reviewed;
       });
     }
@@ -2782,6 +2798,21 @@ const OrderImage = (() => {
   /* ---- 匹配与版本记忆 ---- */
   let entries = [];
   let choices = new Map();
+  // 一行可以选 1 个或多个原谱；顺带过滤掉已从谱目里删掉的项
+  function selectedIds(r) {
+    const ids = Array.isArray(r.ids) && r.ids.length ? r.ids : r.id ? [r.id] : [];
+    return [...new Set(ids.filter(id => choices.has(id)))];
+  }
+  function setRowSelection(r, ids) {
+    const picked = [...new Set(ids.filter(id => choices.has(id)))];
+    r.ids = picked;
+    r.id = picked[0] || '';
+    r.manual = true;
+    r.reviewed = true;
+    rememberVersions([r]);
+    render();
+    focusRow(r);
+  }
   function versionMemoryKey(raw) {
     const { full, plain } = Input.details(Input.trimPath(Input.withoutAnnotation(raw)));
     const title = Input.norm(plain);
@@ -2839,11 +2870,16 @@ const OrderImage = (() => {
       r.pool = preferred && !found.pool.some(p => p.id === preferred.id) ? [preferred, ...found.pool] : found.pool;
       r.bare = found.bare && !preferred;
       r.review = !!preferred || found.review;
-      if (!r.manual || (r.id && !choices.has(r.id))) {
+      const kept = r.manual ? selectedIds(r) : [];
+      if (!r.manual || !kept.length) {
         const selected = preferred?.id || found.selected;
         if (r.id !== selected) r.reviewed = false;
         r.manual = false;
         r.id = selected;
+        r.ids = selected ? [selected] : [];
+      } else {
+        r.ids = kept;
+        r.id = kept[0];
       }
     }
   }
@@ -3086,12 +3122,13 @@ const OrderImage = (() => {
   };
 
   /* ---- 导出 ---- */
-  const exportable = g => g.rows.some(r => choices.has(r.id));
-  const countSkipped = list => list.flatMap(g => g.rows).filter(r => !choices.has(r.id)).length;
+  const exportable = g => g.rows.some(r => selectedIds(r).length);
+  const countSkipped = list => list.flatMap(g => g.rows).filter(r => !selectedIds(r).length).length;
   const skippedNote = count => count ? ` · 已跳过 ${count} 首无谱` : '';
   const fileStem = name => name.trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, '-') || '演出歌单';
+  const rowScores = r => selectedIds(r).map(id => choices.get(id)).filter(Boolean);
   function packGroup(g) {
-    return Format.pack(g.rows.map(r => choices.get(r.id)).filter(Boolean));
+    return Format.pack(g.rows.flatMap(rowScores));
   }
   function makeFile(g, name = fileStem(g.name)) {
     return new File([packGroup(g)], `${name}.4ss`, { type: 'application/octet-stream' });
@@ -3131,8 +3168,8 @@ const OrderImage = (() => {
   $('share-merged').onclick = () => share(mergedGroup());
 
   /* ---- 核对与列表渲染 ---- */
-  const needsVersionReview = r => !r.manual && !r.reviewed && choices.has(r.id) && (r.review || r.pool.length > 1);
-  const needsMissingReview = r => !r.reviewed && !choices.has(r.id);
+  const needsVersionReview = r => !r.manual && !r.reviewed && selectedIds(r).length > 0 && (r.review || r.pool.length > 1);
+  const needsMissingReview = r => !r.reviewed && selectedIds(r).length === 0;
   const rowNodes = new Map();
   function focusRow(r) {
     const row = rowNodes.get(r);
@@ -3158,12 +3195,7 @@ const OrderImage = (() => {
   $('next-review').onclick = () => nextReview(needsVersionReview);
   $('next-missing').onclick = () => nextReview(needsMissingReview);
   function confirmVersion(r, id) {
-    r.id = id;
-    r.manual = true;
-    r.reviewed = true;
-    rememberVersions([r]);
-    render();
-    focusRow(r);
+    setRowSelection(r, id ? [id] : []);
   }
   function updateReview(rows) {
     const pending = rows.filter(needsVersionReview).length;
@@ -3175,17 +3207,21 @@ const OrderImage = (() => {
     $('next-missing').disabled = !missing;
   }
   function updateRowState(r, row) {
-    const matched = choices.has(r.id);
+    const ids = selectedIds(r);
+    const matched = ids.length > 0;
     const reviewed = r.manual || r.reviewed;
     const pending = needsVersionReview(r);
     const multiple = r.pool.length > 1;
+    const picked = ids.length > 1;
     row.classList.toggle('missing', !matched && !reviewed);
     row.classList.toggle('multiple', pending);
     row.classList.toggle('confirmed', !!reviewed);
     const state = matched
-      ? (reviewed ? '已确认' : r.remembered ? '上次使用的版本，建议核对' : !r.review && r.bare && multiple ? '默认：纯歌名版' : pending ? '已预选，建议核对' : '已匹配')
+      ? (picked ? `已选 ${ids.length} 个原谱 · 一起导入` : reviewed ? '已确认' : r.remembered ? '上次使用的版本，建议核对' : !r.review && r.bare && multiple ? '默认：纯歌名版' : pending ? '已预选，建议核对' : '已匹配')
       : `${reviewed ? '已处理' : '需确认'} · 无谱，导出时跳过`;
-    row.querySelector('.status').textContent = multiple ? `${r.pool.length} 个版本 · ${state}` : state;
+    const status = row.querySelector('.status');
+    status.textContent = picked ? state : multiple ? `${r.pool.length} 个版本 · ${state}` : state;
+    status.title = picked ? ids.map(id => choices.get(id)?.path).filter(Boolean).join('\n') : '';
     const confirm = row.querySelector('.confirm-version');
     if (confirm) confirm.hidden = !pending;
   }
@@ -3194,10 +3230,11 @@ const OrderImage = (() => {
     container.replaceChildren();
     rowNodes.clear();
     const rows = groups.flatMap(g => g.rows);
-    const count = rows.filter(r => choices.has(r.id)).length;
+    const count = rows.filter(r => selectedIds(r).length).length;
+    const totalScores = rows.reduce((n, r) => n + selectedIds(r).length, 0);
     const missing = rows.length - count;
     $('summary').textContent = rows.length
-      ? `${groups.length} 张歌单 · ${count} 首已匹配${missing ? ` · ${missing} 首无谱` : ''}`
+      ? `${groups.length} 张歌单 · ${count} 首已匹配${totalScores > count ? ` · 共 ${totalScores} 个原谱` : ''}${missing ? ` · ${missing} 首无谱` : ''}`
       : '';
     updateReview(rows);
     $('empty').hidden = !!rows.length;
@@ -3242,11 +3279,21 @@ const OrderImage = (() => {
           select.append(o);
         }
         select.value = r.id || '';
+        const picked = selectedIds(r);
+        select.title = picked.map(id => choices.get(id)?.path).filter(Boolean).join('\n');
         select.onclick = () => markReviewed(r);
         select.onchange = () => confirmVersion(r, select.value);
         const searchRow = () => { markReviewed(r); search(r); };
         if (options.length) {
           choice.append(select);
+          if (r.pool.length > 1 || picked.length > 1) {
+            const multi = button('list-checks', '多选原谱，一起导入', () => {
+              markReviewed(r);
+              search(r, true);
+            }, { icon: true });
+            multi.classList.add('pick-multi');
+            choice.append(multi);
+          }
           if (needsVersionReview(r)) {
             const confirm = button('check', '确认版本', () => confirmVersion(r, r.id), { icon: true });
             confirm.classList.add('confirm-version');
@@ -3283,11 +3330,19 @@ const OrderImage = (() => {
   }
 
   /* ---- 搜索原谱对话框 ---- */
+  function updateMultiBar() {
+    if (!multiMode) return;
+    $('multi-count').textContent = multiPicked.length
+      ? `已选 ${multiPicked.length} 个原谱，将按勾选顺序一起导入`
+      : '勾选要一起加入歌单的原谱';
+    $('apply-multi').disabled = !multiPicked.length;
+  }
   function showResults() {
     const raw = $('search').value.trim();
     const query = Input.norm(raw);
     const results = $('results');
     results.replaceChildren();
+    if (multiMode) multiPicked = multiPicked.filter(id => choices.has(id));
     const ranked = raw ? Input.match(raw, entries).pool : [];
     const seen = new Set(ranked.map(p => p.id));
     const matches = ranked.concat([...choices.values()]
@@ -3297,11 +3352,23 @@ const OrderImage = (() => {
       const item = node('div', '', 'result-item');
       const b = node('button', '', 'result-main');
       b.append(node('div', p.path), node('small', meta(p)));
-      b.onclick = () => {
-        if (!active) return;
-        $('search-dialog').close();
-        confirmVersion(active, p.id);
-      };
+      if (multiMode) {
+        const on = multiPicked.includes(p.id);
+        b.classList.toggle('picked', on);
+        b.setAttribute('aria-pressed', String(on));
+        b.onclick = () => {
+          const i = multiPicked.indexOf(p.id);
+          if (i >= 0) multiPicked.splice(i, 1);
+          else multiPicked.push(p.id);
+          showResults();
+        };
+      } else {
+        b.onclick = () => {
+          if (!active) return;
+          $('search-dialog').close();
+          confirmVersion(active, p.id);
+        };
+      }
       const del = button('trash-2', `从本机谱目删除 ${p.path}`, () => {
         if (deleteCatalogEntry(p)) showResults();
       }, { icon: true });
@@ -3311,10 +3378,19 @@ const OrderImage = (() => {
     }
     if (!matches.length) results.append(node('p', '没有匹配的原谱', 'note'));
     if (matches.length > 80) results.append(node('p', `显示 80 / ${matches.length} 首，输入关键词可缩小范围`, 'note'));
+    updateMultiBar();
     icons();
   }
-  function search(row) {
+  function setSearchMode(multi) {
+    multiMode = multi;
+    $('search-heading').textContent = multi ? '多选原谱' : '搜索原谱';
+    $('search-hint').hidden = !multi;
+    $('multi-actions').hidden = !multi;
+  }
+  function search(row, multi = false) {
     active = row;
+    multiPicked = multi ? selectedIds(row) : [];
+    setSearchMode(multi);
     $('search').value = row.query || pretty(row.raw);
     showResults();
     $('search-dialog').showModal();
@@ -3323,6 +3399,21 @@ const OrderImage = (() => {
   }
   $('search').oninput = showResults;
   $('close-search').onclick = () => $('search-dialog').close();
+  $('cancel-multi').onclick = () => $('search-dialog').close();
+  $('apply-multi').onclick = () => {
+    if (!active || !multiPicked.length) return;
+    const row = active;
+    const ids = [...multiPicked];
+    $('search-dialog').close();
+    setRowSelection(row, ids);
+  };
+  $('search-dialog').addEventListener('close', () => {
+    multiMode = false;
+    multiPicked = [];
+    $('search-hint').hidden = true;
+    $('multi-actions').hidden = true;
+    $('search-heading').textContent = '搜索原谱';
+  });
 
   /* ---- 主界面：搜索删除谱目 ---- */
   function showManageResults() {
