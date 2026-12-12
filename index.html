@@ -1117,11 +1117,17 @@ const Input = (() => {
   const stop = s => /DMC|喝酒时间/i.test(s);
   const clock = s => /^\s*\d{1,2}[:：]\d{2}(?:\s*[-—–~～至]\s*\d{1,2}[:：]\d{2})?\s*(?:[（(].*[）)])?\s*$/.test(s);
   const cue = s => /^(?:乐队配合|樂隊配合|无缝|無縫|前奏话术|前奏話術|直接起)[。！!\s]*$/.test(s.trim());
+  // 只有「点歌：」/「点：」而后面没有歌名的行只是标题，不能当成一首歌，
+  // 更不能把下面的歌名都吸成一首
+  const pointCue = s => /^\s*[点點]\s*(?:歌|曲)?\s*[:：]?\s*$/u.test(s);
   const quotedSong = /^《([^》]+)》(.*)$/u;
   const scheduleLine = s => /^(?:[@＠](?:所有人|全体|全體)(?:\s|$)|⚠️?|(?:开场|開場|散场|散場)\s*MV\b|自我介[绍紹]\s*[+＋]|控[台臺](?:組|组|切|背景|播放)|\d{1,2}[:：]\d{2}(?!\d)|.+\d{1,2}[./月]\d{1,2}.*(?:歌[单單]|节目[单單]|節目單)\s*$)/iu.test(s);
 
   /* 把一行拆成「歌名 / 备注（调性、BPM、‼ 等）」 */
   function details(raw) {
+    // 点歌列表常见的行尾逗号/顿号不是歌名的一部分，先去掉，
+    // 否则「我不难过 bA，」里的调性识别不到，会拿「bA」去乱匹配
+    raw = raw.replace(/[\s，,、；;。]+$/u, '');
     const s = raw.replace(/‼\uFE0F?/gu, '❗').normalize('NFKC').trim();
     const marks = [...s.matchAll(bracketKey)];
     const cuts = [
@@ -1169,6 +1175,7 @@ const Input = (() => {
     return s.replace(/^[|｜]+\s*/, '')
       .replace(/[\s]*[点點]\s*[:：][\s]*$/u, '')
       .replace(/[\s]*(?:伴唱|和声|和聲|站位|走位)[\s]*$/u, '')
+      .replace(/[\s，,、；;。]+$/u, '')
       .trim();
   }
   const hasSongMarker = line => {
@@ -1206,12 +1213,20 @@ const Input = (() => {
     const parts = opens.length > 1
       ? opens.map((start, i) => s.slice(start, opens[i + 1] ?? s.length))
       : s.split(/(?=[点點]\s*[:：]\s*)/u);
-    return parts.map(part => trimMarkerTail(cleanSongLine(part))).filter(part => part && /\p{L}/u.test(part));
+    // 「点歌：A，B，C」这种一行连写的点歌列表，再按逗号/顿号拆开；
+    // 没带点歌标记时只在三段以上才拆，避免误拆歌名里自带的逗号
+    const listCue = /[点點]\s*(?:歌|曲)?\s*[:：]/u.test(text);
+    const expanded = parts.flatMap(part => {
+      if (/[《》]/u.test(part)) return [part];
+      const pieces = part.split(/\s*[,，、;；]\s*/u).map(piece => piece.trim()).filter(Boolean);
+      return pieces.length >= (listCue ? 2 : 3) ? pieces : [part];
+    });
+    return expanded.map(part => trimMarkerTail(cleanSongLine(part))).filter(part => part && /\p{L}/u.test(part));
   }
 
   // OCR 的换行常在歌名/备注中间；没有点歌标记的行视为上一行的续行
   function structured(lines) {
-    const body = lines.filter(line => !section(line) && !clock(line) && !junkLine(line));
+    const body = lines.filter(line => !section(line) && !clock(line) && !junkLine(line) && !pointCue(line));
     // 显式序号 / 点歌标记是「这份节目单分条写」的强信号；
     // 只有《》没有序号时不能据此合并，否则纯文字歌单会被粘成一首
     const explicit = body.filter(line =>
@@ -1231,7 +1246,7 @@ const Input = (() => {
   }
 
   function parseText(text, options = {}) {
-    const lines = text.split(/\r?\n/)
+    const lines = text.split(/\r\n|[\r\n\u2028\u2029]/)
       .map(line => pairBrackets(line.replace(/‼️?/gu, '❗').normalize('NFKC').replace(zeroWidth, '').trim()))
       .filter(Boolean);
     const wrapped = !!options.wrapped || structured(lines);
@@ -1259,7 +1274,7 @@ const Input = (() => {
         continue;
       }
       if (clock(line)) continue;
-      if (junkLine(cleanSongLine(line))) continue;
+      if (pointCue(line) || junkLine(cleanSongLine(line))) continue;
       if (!wrapped) {
         flush();
         logical = line;
@@ -1267,7 +1282,10 @@ const Input = (() => {
         continue;
       }
       const open = openCount(logical) > closeCount(logical);
-      if (hasSongMarker(line) || open || !logical) {
+      // 行尾已经是逗号/顿号/句号等收尾标点，说明上一行是一首完整的歌，
+      // 不能再按 OCR 续行粘到下一首（点歌列表常见这种一行一首的写法）
+      const ended = !open && /[，,、；;。]$/u.test(logical.trim());
+      if (hasSongMarker(line) || open || !logical || ended) {
         if (open && logical) logical = joinLine(logical, line);
         else {
           flush();
@@ -1309,9 +1327,9 @@ const Input = (() => {
 
   /* ---------------- TXT 谱目（文字曲目表） ---------------- */
   function textCatalog(text) {
-    const lines = text.replace(/^﻿/, '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    const lines = text.replace(/^﻿/, '').split(/\r\n|[\r\n\u2028\u2029]/).map(s => s.trim()).filter(Boolean);
     if (lines.length > 1 && /^(?:我的)?(?:曲目列表|曲目清單|曲目清单|歌单|歌單|setlist)(?:\s|$)/i.test(lines[0])) lines.shift();
-    return [...new Set(lines.filter(line => !section(line) && !clock(line) && !cue(line)).map(line => {
+    return [...new Set(lines.filter(line => !section(line) && !clock(line) && !cue(line) && !pointCue(line)).map(line => {
       const name = withoutAnnotation(line);
       const file = /^\d+\.pdf$/i.test(name) ? name : unquote(stripNumber(name));
       return file && (hasAnnotation(line) ? `${file} | 有注解` : file);
