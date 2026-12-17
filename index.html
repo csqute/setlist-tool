@@ -212,6 +212,12 @@ dialog input{width:100%;margin:10px 0}
 .result-item .result-delete{flex:none;display:inline-flex;align-items:center;justify-content:center;
   min-width:40px;color:#d98a7d;border-color:rgba(217,123,108,.28);background:rgba(217,123,108,.06)}
 .result-item .result-delete:hover:not(:disabled){color:#f0b3a8;border-color:rgba(217,123,108,.55);background:rgba(217,123,108,.12)}
+.memory-song{padding:9px 11px;border:1px solid var(--line-soft);border-radius:9px;background:#0f131a}
+.memory-song b{display:block;font-size:13px;font-weight:600;overflow-wrap:anywhere}
+.memory-song ul{list-style:none;margin:4px 0 0;padding:0;display:grid;gap:2px}
+.memory-song li{display:flex;justify-content:space-between;gap:10px;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+.memory-song li span{min-width:0}
+.memory-song li em{font-style:normal;color:var(--amber);white-space:nowrap;font-variant-numeric:tabular-nums}
 .import-mode{display:flex;align-items:center;gap:7px;margin:0 0 2px;color:var(--muted);font-size:12px;line-height:1.4;
   cursor:pointer;user-select:none}
 .import-mode input{width:15px;height:15px;margin:0;flex:none;accent-color:var(--amber)}
@@ -298,6 +304,7 @@ dialog input{width:100%;margin:10px 0}
 
         <button id="load-catalog"><i data-lucide="folder-open"></i>导入 4SS 谱目</button>
         <button id="manage-catalog" title="搜索并删除本机谱目里的歌曲"><i data-lucide="search"></i>搜索删除</button>
+        <button id="open-memory" title="查看、导入或导出匹配记忆"><i data-lucide="history"></i>匹配记忆</button>
         <button id="clear" class="icon" title="清空本机谱目" aria-label="清空本机谱目"><i data-lucide="trash-2"></i></button>
       </div>
       <label class="import-mode" title="勾选后，新导入的谱目会加入现有谱目；取消勾选则替换现有谱目">
@@ -384,6 +391,23 @@ dialog input{width:100%;margin:10px 0}
     <button type="button" id="apply-text-import" class="primary"><i data-lucide="merge"></i>合并导入</button>
   </div>
   <p id="text-import-status" class="note" role="status"></p>
+</dialog>
+<dialog id="memory-dialog" aria-labelledby="memory-heading">
+  <div class="top">
+    <h2 id="memory-heading">匹配记忆</h2>
+    <button type="button" class="icon" id="close-memory" title="关闭" aria-label="关闭"><i data-lucide="x"></i></button>
+  </div>
+  <p class="note">每次确认或导出匹配时会自动记录并累计次数；下次遇到同名歌曲，会优先匹配次数最多的原谱。导出记忆文件可备份，换设备后导入即可延续。</p>
+  <p id="memory-summary" class="note" role="status"></p>
+  <div id="memory-results" class="results"></div>
+  <div class="bar">
+    <button type="button" id="export-memory"><i data-lucide="download"></i>导出记忆文件</button>
+    <button type="button" id="import-memory"><i data-lucide="upload"></i>导入记忆文件</button>
+    <button type="button" id="clear-memory" class="icon" title="清空匹配记忆" aria-label="清空匹配记忆"><i data-lucide="trash-2"></i></button>
+  </div>
+  <input id="memory-file" type="file" accept=".json,application/json" hidden>
+  <p id="memory-status" class="note" role="status"></p>
+  <p class="note">导入会与现有记忆合并：同一首歌同一原谱保留较高次数；记忆文件只包含歌名、原谱路径和次数。</p>
 </dialog>
 <dialog id="license-dialog" aria-labelledby="license-dialog-title">
   <div class="top">
@@ -2494,15 +2518,53 @@ const OrderImage = (() => {
   let multiPicked = [];          // 多选弹窗里已勾选的 id（按勾选顺序）
   let busy = false;
   let catalogSaved = true;
+  /* ---- 匹配记忆：歌名键 → [{ id, path, count, lastUsed }] ----
+   * 每次确认/导出匹配累计次数，下次同名歌曲优先匹配次数最高的原谱。
+   * 兼容旧版 { id, path }（视为 1 次）。
+   */
+  const sameMemoryScore = (saved, score) => !!(saved && score) &&
+    (saved.path && score.path ? saved.path === score.path : saved.id === score.id);
+  function normalizeMemoryList(value) {
+    const merged = new Map();
+    for (const raw of Array.isArray(value) ? value : value ? [value] : []) {
+      if (!raw || typeof raw !== 'object') continue;
+      const path = typeof raw.path === 'string' ? raw.path : '';
+      const id = typeof raw.id === 'string' ? raw.id : '';
+      if (!path && !id) continue;
+      const count = Number.isFinite(Number(raw.count)) && Number(raw.count) > 0 ? Math.floor(Number(raw.count)) : 1;
+      const lastUsed = Number.isFinite(Number(raw.lastUsed)) && Number(raw.lastUsed) > 0 ? Number(raw.lastUsed) : 0;
+      const entry = { id, path, count: Math.max(1, count), lastUsed };
+      const identity = path || id;
+      const previous = merged.get(identity);
+      if (!previous) merged.set(identity, entry);
+      else {
+        if (!previous.id && id) previous.id = id;
+        if (!previous.path && path) previous.path = path;
+        previous.count = Math.max(previous.count, entry.count);
+        previous.lastUsed = Math.max(previous.lastUsed, entry.lastUsed);
+      }
+    }
+    return [...merged.values()];
+  }
+  function memoryFromPairs(pairs) {
+    const map = new Map();
+    for (const pair of Array.isArray(pairs) ? pairs : []) {
+      if (!Array.isArray(pair) || typeof pair[0] !== 'string') continue;
+      const list = normalizeMemoryList(pair[1]);
+      if (list.length) map.set(pair[0], list);
+    }
+    return map;
+  }
+
   let versionMemory = new Map();
   let bootState = null;          // 离线单文件内嵌的数据快照
   let sameBoot = false;          // 同一个离线文件再次打开：以本机保存的谱目为准
   try { bootState = JSON.parse($('boot-state')?.textContent || 'null'); } catch {}
   try { sameBoot = !!bootState && localStorage.getItem(bootStampStorage) === String(bootState.savedAt); } catch {}
-  try { if (bootState?.versionMemory) versionMemory = new Map(bootState.versionMemory); } catch {}
+  try { if (bootState?.versionMemory) versionMemory = memoryFromPairs(bootState.versionMemory); } catch {}
   try { if (bootState?.library && !sameBoot) library = new Map(bootState.library); } catch {}
   try { if (bootState?.textLibrary && !sameBoot) textLibrary = mergeTextCatalog(bootState.textLibrary); } catch {}
-  try { versionMemory = new Map([...versionMemory, ...JSON.parse(localStorage.getItem(versionStorage) || '[]')]); } catch {}
+  try { versionMemory = new Map([...versionMemory, ...memoryFromPairs(JSON.parse(localStorage.getItem(versionStorage) || '[]'))]); } catch {}
   try { for (const [id, row] of JSON.parse(localStorage.getItem(storage) || '[]')) library.set(id, row); }
   catch { catalogSaved = false; if (sameBoot && bootState?.library) library = new Map(bootState.library); }
   try { textLibrary = mergeTextCatalog([...textLibrary, ...JSON.parse(localStorage.getItem(textStorage) || '[]')]); }
@@ -2687,15 +2749,15 @@ const OrderImage = (() => {
     }
     if (!removed) return false;
     let memoryChanged = false;
-    for (const [key, saved] of [...versionMemory]) {
-      if (saved && (saved.id === entry.id || saved.path === entry.path)) {
-        versionMemory.delete(key);
-        memoryChanged = true;
-      }
+    for (const [key, list] of [...versionMemory]) {
+      if (!Array.isArray(list)) continue;
+      const kept = list.filter(saved => saved && saved.id !== entry.id && saved.path !== entry.path);
+      if (kept.length === list.length) continue;
+      memoryChanged = true;
+      if (kept.length) versionMemory.set(key, kept);
+      else versionMemory.delete(key);
     }
-    if (memoryChanged) {
-      try { localStorage.setItem(versionStorage, JSON.stringify([...versionMemory])); } catch {}
-    }
+    if (memoryChanged) saveVersionMemory();
     saveCatalog();
     catalogStatus();
     refreshMatches();
@@ -2816,6 +2878,7 @@ const OrderImage = (() => {
   /* ---- 匹配与版本记忆 ---- */
   let entries = [];
   let choices = new Map();
+  let byPath = new Map();
   // 一行可以选 1 个或多个原谱；顺带过滤掉已从谱目里删掉的项
   function selectedIds(r) {
     const ids = Array.isArray(r.ids) && r.ids.length ? r.ids : r.id ? [r.id] : [];
@@ -2837,25 +2900,60 @@ const OrderImage = (() => {
     const version = Input.norm(full);
     return title && JSON.stringify([title, version, Input.hasAnnotation(raw)]);
   }
+  function saveVersionMemory() {
+    try {
+      if (versionMemory.size) localStorage.setItem(versionStorage, JSON.stringify([...versionMemory]));
+      else localStorage.removeItem(versionStorage);
+    } catch {}
+  }
+  // 把记忆条目按次数从高到低，对应到当前谱目里仍然存在的原谱
+  function resolveMemoryScores(lists) {
+    const all = [];
+    for (const list of lists) if (Array.isArray(list)) all.push(...list);
+    all.sort((a, b) => (b.count || 0) - (a.count || 0) || (b.lastUsed || 0) - (a.lastUsed || 0));
+    const seen = new Set();
+    const resolved = [];
+    for (const saved of all) {
+      const exact = saved.id ? choices.get(saved.id) : null;
+      let score = null;
+      if (exact && exact.path === saved.path) score = exact;
+      else if (saved.path) score = byPath.get(saved.path) || null;
+      else if (exact) score = exact;
+      if (!score || seen.has(score.id)) continue;
+      seen.add(score.id);
+      resolved.push({ score, count: Math.max(1, saved.count || 1), lastUsed: saved.lastUsed || 0 });
+    }
+    return resolved;
+  }
+  // 每次确认或导出匹配时累计次数；次数越高，下次同名匹配越靠前
   function rememberVersions(rows, defaultsOnly = false) {
     const handled = new Set(defaultsOnly
       ? rows.filter(r => r.manual || r.reviewed).map(r => versionMemoryKey(r.query || r.raw))
       : []);
     let changed = false;
+    const now = Date.now();
     for (const r of rows) {
       if (defaultsOnly && !needsVersionReview(r)) continue;
       const key = versionMemoryKey(r.query || r.raw);
-      const score = choices.get(r.id);
-      if (!key || !score || handled.has(key)) continue;
+      const picked = selectedIds(r).map(id => choices.get(id)).filter(Boolean);
+      if (!key || !picked.length || handled.has(key)) continue;
       handled.add(key);
-      const saved = versionMemory.get(key);
-      if (saved?.id === score.id && saved.path === score.path) continue;
-      versionMemory.set(key, { id: score.id, path: score.path });
-      changed = true;
+      const list = versionMemory.get(key) || [];
+      for (const score of picked) {
+        const saved = list.find(item => sameMemoryScore(item, score));
+        if (saved) {
+          saved.id = score.id || saved.id;
+          saved.path = score.path || saved.path;
+          saved.count = Math.max(1, saved.count || 1) + 1;
+          saved.lastUsed = now;
+        } else {
+          list.push({ id: score.id, path: score.path, count: 1, lastUsed: now });
+        }
+        changed = true;
+      }
+      versionMemory.set(key, list);
     }
-    if (changed) {
-      try { localStorage.setItem(versionStorage, JSON.stringify([...versionMemory])); } catch {}
-    }
+    if (changed) saveVersionMemory();
   }
 
   function refreshMatches() {
@@ -2874,18 +2972,23 @@ const OrderImage = (() => {
     }
     const candidates = [...real, ...textRows.values()];
     choices = new Map(candidates.map(p => [p.id, p]));
-    const byPath = new Map();
+    byPath = new Map();
     for (const p of candidates) byPath.set(p.path, byPath.has(p.path) ? null : p);
     entries = Input.index(candidates);
     const singerFirst = $('order-format').value === 'singer-first';
     for (const g of groups) for (const r of g.rows) {
       const found = Input.matchOrder(r.raw, entries, singerFirst);
       r.query = found.query;
-      const saved = versionMemory.get(versionMemoryKey(r.query)) ?? versionMemory.get(versionMemoryKey(r.raw));
-      const exact = saved && choices.get(saved.id);
-      const preferred = saved && (exact?.path === saved.path ? exact : byPath.get(saved.path));
+      const queryKey = versionMemoryKey(r.query);
+      const rawKey = versionMemoryKey(r.raw);
+      const memory = resolveMemoryScores(queryKey === rawKey
+        ? [versionMemory.get(queryKey)]
+        : [versionMemory.get(queryKey), versionMemory.get(rawKey)]);
+      const preferred = memory[0]?.score || null;
+      const rememberedIds = new Set(memory.map(item => item.score.id));
       r.remembered = !!preferred;
-      r.pool = preferred && !found.pool.some(p => p.id === preferred.id) ? [preferred, ...found.pool] : found.pool;
+      r.memoryCount = memory[0]?.count || 0;
+      r.pool = [...memory.map(item => item.score), ...found.pool.filter(p => !rememberedIds.has(p.id))];
       r.bare = found.bare && !preferred;
       r.review = !!preferred || found.review;
       const kept = r.manual ? selectedIds(r) : [];
@@ -3195,9 +3298,9 @@ const OrderImage = (() => {
     row.focus({ preventScroll: true });
     row.scrollIntoView({ block: 'center' });
   }
-  function markReviewed(r) {
+  function markReviewed(r, remember = true) {
     if (r.reviewed || r.manual) return;
-    if (needsVersionReview(r)) rememberVersions([r]);
+    if (remember && needsVersionReview(r)) rememberVersions([r]);
     r.reviewed = true;
     const row = rowNodes.get(r);
     if (row) updateRowState(r, row);
@@ -3235,7 +3338,7 @@ const OrderImage = (() => {
     row.classList.toggle('multiple', pending);
     row.classList.toggle('confirmed', !!reviewed);
     const state = matched
-      ? (picked ? `已选 ${ids.length} 个原谱 · 一起导入` : reviewed ? '已确认' : r.remembered ? '上次使用的版本，建议核对' : !r.review && r.bare && multiple ? '默认：纯歌名版' : pending ? '已预选，建议核对' : '已匹配')
+      ? (picked ? `已选 ${ids.length} 个原谱 · 一起导入` : reviewed ? '已确认' : r.remembered ? `常用版本（已匹配 ${r.memoryCount || 1} 次），建议核对` : !r.review && r.bare && multiple ? '默认：纯歌名版' : pending ? '已预选，建议核对' : '已匹配')
       : `${reviewed ? '已处理' : '需确认'} · 无谱，导出时跳过`;
     const status = row.querySelector('.status');
     status.textContent = picked ? state : multiple ? `${r.pool.length} 个版本 · ${state}` : state;
@@ -3299,14 +3402,14 @@ const OrderImage = (() => {
         select.value = r.id || '';
         const picked = selectedIds(r);
         select.title = picked.map(id => choices.get(id)?.path).filter(Boolean).join('\n');
-        select.onclick = () => markReviewed(r);
+        select.onclick = () => markReviewed(r, false);
         select.onchange = () => confirmVersion(r, select.value);
-        const searchRow = () => { markReviewed(r); search(r); };
+        const searchRow = () => { markReviewed(r, false); search(r); };
         if (options.length) {
           choice.append(select);
           if (r.pool.length > 1 || picked.length > 1) {
             const multi = button('list-checks', '多选原谱，一起导入', () => {
-              markReviewed(r);
+              markReviewed(r, false);
               search(r, true);
             }, { icon: true });
             multi.classList.add('pick-multi');
@@ -3362,8 +3465,11 @@ const OrderImage = (() => {
     results.replaceChildren();
     if (multiMode) multiPicked = multiPicked.filter(id => choices.has(id));
     const ranked = raw ? Input.match(raw, entries).pool : [];
-    const seen = new Set(ranked.map(p => p.id));
-    const matches = ranked.concat([...choices.values()]
+    const memory = raw ? resolveMemoryScores([versionMemory.get(versionMemoryKey(raw))]) : [];
+    const rememberedIds = new Set(memory.map(item => item.score.id));
+    const ordered = [...memory.map(item => item.score), ...ranked.filter(p => !rememberedIds.has(p.id))];
+    const seen = new Set(ordered.map(p => p.id));
+    const matches = ordered.concat([...choices.values()]
       .filter(p => !seen.has(p.id) && catalogSearchText(p).includes(query)));
     const meta = p => [p.textOnly ? '文字谱目' : '4SS 原谱', p.annotated ? '有注解' : ''].filter(Boolean).join(' · ');
     for (const p of matches.slice(0, 80)) {
@@ -3471,6 +3577,196 @@ const OrderImage = (() => {
   };
   $('manage-search').oninput = showManageResults;
   $('close-manage').onclick = () => $('manage-dialog').close();
+  /* ---- 匹配记忆：查看 / 导出 / 导入 ---- */
+  function memoryLabel(key) {
+    let parsed;
+    try { parsed = JSON.parse(key); } catch { return key; }
+    if (!Array.isArray(parsed)) return key;
+    const [title, version, annotated] = parsed;
+    return `${version || title || '未知歌曲'}${annotated ? ' · 有注解' : ''}`;
+  }
+  function memoryTotals() {
+    const songs = [];
+    for (const [key, list] of versionMemory) {
+      if (!Array.isArray(list) || !list.length) continue;
+      const scores = [...list].sort((a, b) => (b.count || 0) - (a.count || 0) || (b.lastUsed || 0) - (a.lastUsed || 0));
+      songs.push({ key, label: memoryLabel(key), scores, total: scores.reduce((n, s) => n + (s.count || 1), 0) });
+    }
+    songs.sort((a, b) => b.total - a.total || a.label.localeCompare(b.label, 'zh-CN'));
+    return songs;
+  }
+  function showMemoryResults() {
+    const results = $('memory-results');
+    results.replaceChildren();
+    const songs = memoryTotals();
+    const total = songs.reduce((n, song) => n + song.total, 0);
+    $('memory-summary').textContent = songs.length
+      ? `已记录 ${songs.length} 首歌名 · 累计 ${total} 次匹配`
+      : '还没有匹配记忆：核对确认或导出歌单后会自动记录，下次同名歌曲会优先匹配次数最多的原谱。';
+    $('export-memory').disabled = $('clear-memory').disabled = !songs.length;
+    message('memory-status', '');
+    for (const song of songs.slice(0, 200)) {
+      const item = node('div', '', 'memory-song');
+      item.append(node('b', song.label));
+      const list = node('ul');
+      for (const score of song.scores) {
+        const line = node('li');
+        line.append(node('span', score.path || score.id || '（未知原谱）'), node('em', `${score.count || 1} 次`));
+        list.append(line);
+      }
+      item.append(list);
+      results.append(item);
+    }
+    if (songs.length > 200) results.append(node('p', `显示 200 / ${songs.length} 首歌名，较小的记忆仍会参与匹配`, 'note'));
+    icons();
+  }
+  function memoryFilePayload() {
+    return {
+      app: 'SetCue',
+      type: 'match-memory',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      songs: memoryTotals().map(song => {
+        let parsed = [];
+        try { parsed = JSON.parse(song.key); } catch {}
+        const [title, version, annotated] = Array.isArray(parsed) ? parsed : [];
+        return {
+          title: title || '',
+          version: version || title || '',
+          annotated: !!annotated,
+          matches: song.scores.map(score => ({
+            path: score.path || '',
+            id: score.id || '',
+            count: score.count || 1,
+            lastUsed: score.lastUsed || 0
+          }))
+        };
+      }).filter(song => song.title)
+    };
+  }
+  function memoryFileName() {
+    const d = new Date();
+    const pad = n => String(n).padStart(2, '0');
+    return `SetCue-匹配记忆-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}.json`;
+  }
+  function parseMemoryFile(text) {
+    let data;
+    try { data = JSON.parse(text); } catch { throw Error('不是有效的 JSON 文件'); }
+    if (data && typeof data === 'object' && !Array.isArray(data) && data.type && data.type !== 'match-memory') {
+      throw Error('不是 SetCue 匹配记忆文件');
+    }
+    const songs = Array.isArray(data) ? data : Array.isArray(data?.songs) ? data.songs : null;
+    if (!songs) throw Error('文件里没有匹配记忆内容');
+    const merged = new Map();
+    let entries = 0;
+    for (const song of songs) {
+      if (!song || typeof song !== 'object') continue;
+      const rawTitle = typeof song.title === 'string' ? song.title : '';
+      const title = Input.norm(rawTitle);
+      if (!title) continue;
+      const rawVersion = typeof song.version === 'string' && song.version ? song.version : rawTitle;
+      const version = Input.norm(rawVersion) || title;
+      const key = JSON.stringify([title, version, !!song.annotated]);
+      const list = merged.get(key) || [];
+      for (const match of Array.isArray(song.matches) ? song.matches : []) {
+        if (!match || typeof match !== 'object') continue;
+        const path = typeof match.path === 'string' ? match.path.trim() : '';
+        const id = typeof match.id === 'string' ? match.id : '';
+        if (!path && !id) continue;
+        const count = Number.isFinite(Number(match.count)) && Number(match.count) > 0
+          ? Math.min(1000000, Math.floor(Number(match.count))) : 1;
+        const lastUsed = Number.isFinite(Number(match.lastUsed)) && Number(match.lastUsed) > 0 ? Number(match.lastUsed) : 0;
+        const existing = list.find(saved => sameMemoryScore(saved, { id, path }));
+        if (existing) {
+          existing.count = Math.max(existing.count || 1, count);
+          existing.lastUsed = Math.max(existing.lastUsed || 0, lastUsed);
+          if (!existing.id && id) existing.id = id;
+          if (!existing.path && path) existing.path = path;
+        } else list.push({ id, path, count, lastUsed });
+        entries++;
+      }
+      if (list.length) merged.set(key, list);
+    }
+    if (!merged.size) throw Error('文件里没有可导入的匹配记忆');
+    return { merged, entries };
+  }
+  function importMemoryText(text) {
+    const { merged, entries } = parseMemoryFile(text);
+    let added = 0;
+    for (const [key, incoming] of merged) {
+      const list = versionMemory.get(key) || [];
+      for (const score of incoming) {
+        const existing = list.find(saved => sameMemoryScore(saved, score));
+        if (!existing) {
+          list.push(score);
+          added++;
+        } else {
+          existing.count = Math.max(existing.count || 1, score.count);
+          existing.lastUsed = Math.max(existing.lastUsed || 0, score.lastUsed);
+          if (!existing.id && score.id) existing.id = score.id;
+          if (!existing.path && score.path) existing.path = score.path;
+        }
+      }
+      versionMemory.set(key, list);
+    }
+    saveVersionMemory();
+    return { songs: merged.size, entries, added };
+  }
+  $('open-memory').onclick = () => {
+    showMemoryResults();
+    $('memory-dialog').showModal();
+  };
+  $('close-memory').onclick = () => $('memory-dialog').close();
+  $('export-memory').onclick = () => {
+    try {
+      const payload = memoryFilePayload();
+      if (!payload.songs.length) {
+        message('memory-status', '还没有可以导出的匹配记忆', true);
+        return;
+      }
+      const url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = memoryFileName();
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      message('memory-status', `已导出 ${payload.songs.length} 首歌名的匹配记忆`);
+    } catch (err) {
+      message('memory-status', '导出失败：' + (err.message || err), true);
+    }
+  };
+  $('import-memory').onclick = () => $('memory-file').click();
+  let memoryImporting = false;
+  $('memory-file').onchange = async event => {
+    const [file] = event.target.files;
+    event.target.value = '';
+    if (!file || memoryImporting) return;
+    memoryImporting = true;
+    message('memory-status', '正在读取记忆文件…');
+    try {
+      if (file.size > 5 * 1024 ** 2) throw Error('记忆文件超过 5 MB');
+      const result = importMemoryText(await file.text());
+      showMemoryResults();
+      message('memory-status', `已导入 ${file.name}：合并 ${result.songs} 首歌名、${result.entries} 条原谱记忆（新增 ${result.added} 条）`);
+      refreshMatches();
+      render();
+      toast(`已导入匹配记忆：${result.songs} 首歌名 · ${result.entries} 条原谱`);
+    } catch (err) {
+      message('memory-status', '导入失败：' + (err.message || err), true);
+    } finally { memoryImporting = false; }
+  };
+  $('clear-memory').onclick = () => {
+    if (!versionMemory.size || !confirm('清空匹配记忆？已记录的匹配次数和优先版本会被清除。')) return;
+    versionMemory.clear();
+    saveVersionMemory();
+    showMemoryResults();
+    message('memory-status', '已清空匹配记忆');
+    refreshMatches();
+    render();
+  };
+
   $('order-format').onchange = () => { refreshMatches(); render(); };
 
   if (bootState) saveCatalog();
